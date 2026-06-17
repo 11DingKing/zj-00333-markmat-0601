@@ -1,0 +1,15 @@
+{
+  "name": "markmat-server",
+  "version": "1.0.0",
+  "description": "道路标线材料选型测算服务端",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "init-db": "node src/db/init.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.0"
+  }
+}
