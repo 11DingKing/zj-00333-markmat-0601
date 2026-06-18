@@ -1,17 +1,12 @@
 const { Router } = require("express");
-const { getDb } = require("../db");
+const {
+  getDb,
+  calcMarkingArea,
+  getMaterialsPricesAt,
+  getMaterialPriceAt,
+} = require("../db");
 
 const router = Router();
-
-function calcMarkingArea(seg) {
-  const laneLineWidth = 0.15;
-  const edgeLineWidth = 0.2;
-  const zebraArea = 28;
-  const laneLineArea = seg.length * (seg.lane_count - 1) * laneLineWidth;
-  const edgeLineArea = seg.length * 2 * edgeLineWidth;
-  const zebraTotalArea = seg.zebra_crossing_count * zebraArea;
-  return Math.round((laneLineArea + edgeLineArea + zebraTotalArea) * 100) / 100;
-}
 
 function enrichSegment(seg) {
   seg.marking_area = calcMarkingArea(seg);
@@ -106,7 +101,14 @@ router.get("/:id/cost-estimates", (req, res) => {
   if (!seg) return res.status(404).json({ error: "道路段不存在" });
 
   const area = calcMarkingArea(seg);
-  const materials = db.prepare("SELECT * FROM materials ORDER BY id").all();
+  const { price_date } = req.query;
+
+  let materials;
+  if (price_date) {
+    materials = getMaterialsPricesAt(price_date);
+  } else {
+    materials = db.prepare("SELECT * FROM materials ORDER BY id").all();
+  }
 
   const estimates = materials.map((mat) => ({
     material_id: mat.id,
@@ -117,6 +119,7 @@ router.get("/:id/cost-estimates", (req, res) => {
     estimated_lifespan: mat.lifespan,
     anti_slip: mat.anti_slip,
     reflectivity: mat.reflectivity,
+    price_date: price_date || null,
   }));
 
   res.json({
@@ -130,6 +133,7 @@ router.get("/:id/cost-estimates", (req, res) => {
       marking_area: area,
     },
     estimates,
+    price_date: price_date || null,
   });
 });
 

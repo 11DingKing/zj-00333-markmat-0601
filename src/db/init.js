@@ -46,6 +46,15 @@ db.exec(`
     estimated_cost  REAL    NOT NULL DEFAULT 0,
     estimated_lifespan REAL NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE material_price_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+    old_price   REAL    NOT NULL,
+    new_price   REAL    NOT NULL,
+    change_date TEXT    NOT NULL,
+    reason      TEXT    NOT NULL DEFAULT ''
+  );
 `);
 
 const insertMaterial = db.prepare(`
@@ -132,6 +141,23 @@ const segments = [
 
 for (const m of materials) {
   insertMaterial.run(m);
+}
+
+const insertPriceHistory = db.prepare(`
+  INSERT INTO material_price_history (material_id, old_price, new_price, change_date, reason)
+  VALUES (@material_id, @old_price, @new_price, @change_date, @reason)
+`);
+
+const allMaterialsInit = db.prepare("SELECT * FROM materials").all();
+const initDate = new Date().toISOString().split("T")[0];
+for (const m of allMaterialsInit) {
+  insertPriceHistory.run({
+    material_id: m.id,
+    old_price: 0,
+    new_price: m.unit_price,
+    change_date: initDate,
+    reason: "初始定价",
+  });
 }
 
 for (const s of segments) {
