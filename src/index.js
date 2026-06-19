@@ -9,6 +9,8 @@ const {
   getMaterialsPricesAt,
   getMaterialPriceAt,
   calcMarkingArea,
+  calcSegmentCostEstimate,
+  calcPlanCostEstimate,
 } = require("./db");
 const materialsRouter = require("./routes/materials");
 const segmentsRouter = require("./routes/segments");
@@ -46,56 +48,25 @@ app.get("/api/overview", (req, res) => {
   for (const seg of segments) {
     seg.marking_area = calcMarkingArea(seg);
 
-    seg.cost_estimates = materials.map((m) => ({
-      material_id: m.id,
-      material_name: m.name,
-      unit_price: m.unit_price,
-      estimated_cost: Math.round(seg.marking_area * m.unit_price * 100) / 100,
-      estimated_lifespan: m.lifespan,
-      anti_slip: m.anti_slip,
-      reflectivity: m.reflectivity,
-      price_date: price_date || null,
-    }));
+    seg.cost_estimates = materials.map((m) => {
+      const estimate = calcSegmentCostEstimate(seg, m, price_date);
+      return {
+        material_id: m.id,
+        material_name: m.name,
+        ...estimate,
+      };
+    });
   }
 
   for (const plan of plans) {
-    const items = db
-      .prepare(
-        `
-      SELECT pi.*, m.name AS material_name
-      FROM plan_items pi
-      JOIN materials m ON m.id = pi.material_id
-      WHERE pi.plan_id = ?
-      ORDER BY pi.id
-    `,
-      )
-      .all(plan.id);
-
-    let totalCost = 0;
-    let minLifespan = Infinity;
-    for (const item of items) {
-      const seg = db
-        .prepare("SELECT * FROM road_segments WHERE id = ?")
-        .get(item.segment_id);
-      const area = calcMarkingArea(seg);
-
-      let unitPrice = item.estimated_cost / area;
-      if (price_date) {
-        const hp = getMaterialPriceAt(item.material_id, price_date);
-        if (hp !== null) unitPrice = hp;
-      }
-      totalCost += Math.round(area * unitPrice * 100) / 100;
-      if (item.estimated_lifespan < minLifespan)
-        minLifespan = item.estimated_lifespan;
-    }
-
-    plan.total_cost = Math.round(totalCost * 100) / 100;
-    plan.min_lifespan = minLifespan === Infinity ? 0 : minLifespan;
+    const estimate = calcPlanCostEstimate(plan.id, price_date);
+    plan.total_cost = estimate.total_cost;
+    plan.min_lifespan = estimate.min_lifespan;
     plan.budget_remaining =
       Math.round((plan.budget - plan.total_cost) * 100) / 100;
     plan.over_budget = plan.total_cost > plan.budget;
-    plan.item_count = items.length;
-    plan.price_date = price_date || null;
+    plan.item_count = estimate.items.length;
+    plan.price_date = estimate.price_date;
   }
 
   res.json({ materials, segments, plans, price_date: price_date || null });

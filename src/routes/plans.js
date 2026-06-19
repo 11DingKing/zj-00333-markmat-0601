@@ -1,5 +1,11 @@
 const { Router } = require("express");
-const { getDb, getMaterialPriceAt, calcMarkingArea } = require("../db");
+const {
+  getDb,
+  getMaterialPriceAt,
+  calcMarkingArea,
+  calcSegmentCostEstimate,
+  calcPlanCostEstimate,
+} = require("../db");
 
 const router = Router();
 
@@ -11,57 +17,28 @@ const STATUS_LABELS = {
   approved: "已批复",
 };
 
+const STATUS_TRANSITIONS = {
+  draft: ["calculating"],
+  calculating: ["draft", "submitted"],
+  submitted: ["calculating", "approved"],
+  approved: ["submitted"],
+};
+
+function canTransitionStatus(from, to) {
+  const allowed = STATUS_TRANSITIONS[from];
+  return allowed && allowed.includes(to);
+}
+
 function enrichPlan(plan, priceDate) {
-  const db = getDb();
-  const items = db
-    .prepare(
-      `
-    SELECT pi.*, rs.name AS segment_name, rs.length, rs.lane_count,
-           rs.zebra_crossing_count, rs.road_grade,
-           m.name AS material_name, m.unit_price AS current_unit_price,
-           m.anti_slip, m.reflectivity, m.lifespan
-    FROM plan_items pi
-    JOIN road_segments rs ON rs.id = pi.segment_id
-    JOIN materials m ON m.id = pi.material_id
-    WHERE pi.plan_id = ?
-    ORDER BY pi.id
-  `,
-    )
-    .all(plan.id);
-
-  let totalCost = 0;
-  let minLifespan = Infinity;
-  for (const item of items) {
-    const area = calcMarkingArea(item);
-    item.marking_area = area;
-
-    let unitPrice = item.current_unit_price;
-    if (priceDate) {
-      const historicalPrice = getMaterialPriceAt(item.material_id, priceDate);
-      if (historicalPrice !== null) {
-        unitPrice = historicalPrice;
-      }
-    }
-    item.unit_price = unitPrice;
-    item.price_date = priceDate || null;
-
-    const cost = Math.round(area * unitPrice * 100) / 100;
-    item.estimated_cost = cost;
-    totalCost += cost;
-
-    if (item.estimated_lifespan < minLifespan)
-      minLifespan = item.estimated_lifespan;
-  }
-
-  plan.items = items;
-  plan.total_cost = Math.round(totalCost * 100) / 100;
-  plan.min_lifespan = minLifespan === Infinity ? 0 : minLifespan;
+  const estimate = calcPlanCostEstimate(plan.id, priceDate);
+  plan.items = estimate.items;
+  plan.total_cost = estimate.total_cost;
+  plan.min_lifespan = estimate.min_lifespan;
   plan.status_label = STATUS_LABELS[plan.status] || plan.status;
   plan.budget_remaining =
     Math.round((plan.budget - plan.total_cost) * 100) / 100;
   plan.over_budget = plan.total_cost > plan.budget;
-  plan.price_date = priceDate || null;
-
+  plan.price_date = estimate.price_date;
   return plan;
 }
 
@@ -128,6 +105,33 @@ router.put("/:id/status", (req, res) => {
     });
   }
   const db = getDb();
+  const current = db
+    .prepare("SELECT * FROM plans WHERE id = ?")
+    .get(req.params.id);
+  if (!current) return res.status(404).json({ error: "方案不存在" });
+
+  if (current.status === status) {
+    const row = db
+      .prepare("SELECT * FROM plans WHERE id = ?")
+      .get(req.params.id);
+    enrichPlan(row);
+    return res.json(row);
+  }
+
+  if (!canTransitionStatus(current.status, status)) {
+    return res.status(400).json({
+      error: `状态流转不合法：无法从「${STATUS_LABELS[current.status] || current.status}」直接变更为「${STATUS_LABELS[status] || status}」`,
+      current_status: current.status,
+      current_status_label: STATUS_LABELS[current.status] || current.status,
+      target_status: status,
+      target_status_label: STATUS_LABELS[status] || status,
+      allowed_next_statuses: STATUS_TRANSITIONS[current.status] || [],
+      allowed_next_labels: (STATUS_TRANSITIONS[current.status] || []).map(
+        (s) => ({ value: s, label: STATUS_LABELS[s] || s }),
+      ),
+    });
+  }
+
   const r = db
     .prepare("UPDATE plans SET status = ? WHERE id = ?")
     .run(status, req.params.id);
@@ -223,29 +227,22 @@ router.post("/compare", (req, res) => {
         .get(Array.isArray(matOpt) ? matOpt[0] : matOpt);
       if (!mat) continue;
 
-      let unitPrice = mat.unit_price;
-      if (price_date) {
-        const hp = getMaterialPriceAt(mat.id, price_date);
-        if (hp !== null) unitPrice = hp;
-      }
-
       let totalCost = 0;
       let totalArea = 0;
       const items = [];
       for (const seg of segments) {
-        const area = calcMarkingArea(seg);
-        totalArea += area;
-        const cost = Math.round(area * unitPrice * 100) / 100;
-        totalCost += cost;
+        const estimate = calcSegmentCostEstimate(seg, mat, price_date);
+        totalArea += estimate.marking_area;
+        totalCost += estimate.estimated_cost;
         items.push({
           segment_id: seg.id,
           segment_name: seg.name,
           material_id: mat.id,
           material_name: mat.name,
-          marking_area: area,
-          unit_price: unitPrice,
-          estimated_cost: cost,
-          estimated_lifespan: mat.lifespan,
+          marking_area: estimate.marking_area,
+          unit_price: estimate.unit_price,
+          estimated_cost: estimate.estimated_cost,
+          estimated_lifespan: estimate.estimated_lifespan,
         });
       }
 
@@ -381,15 +378,23 @@ router.post("/:id/items", (req, res) => {
       .json({ error: "该道路段已在方案中，如需更换材料请先删除再添加" });
   }
 
-  const area = calcMarkingArea(seg);
-  const cost = Math.round(area * mat.unit_price * 100) / 100;
-
+  const estimate = calcSegmentCostEstimate(seg, mat);
   db.prepare(
     `
     INSERT INTO plan_items (plan_id, segment_id, material_id, estimated_cost, estimated_lifespan)
     VALUES (?, ?, ?, ?, ?)
   `,
-  ).run(req.params.id, segment_id, material_id, cost, mat.lifespan);
+  ).run(
+    req.params.id,
+    segment_id,
+    material_id,
+    estimate.estimated_cost,
+    estimate.estimated_lifespan,
+  );
+
+  if (plan.status !== "draft") {
+    db.prepare("UPDATE plans SET status = 'draft' WHERE id = ?").run(plan.id);
+  }
 
   const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(req.params.id);
   enrichPlan(row);
@@ -398,10 +403,20 @@ router.post("/:id/items", (req, res) => {
 
 router.delete("/:id/items/:itemId", (req, res) => {
   const db = getDb();
+  const plan = db
+    .prepare("SELECT * FROM plans WHERE id = ?")
+    .get(req.params.id);
+  if (!plan) return res.status(404).json({ error: "方案不存在" });
+
   const r = db
     .prepare("DELETE FROM plan_items WHERE id = ? AND plan_id = ?")
     .run(req.params.itemId, req.params.id);
   if (!r.changes) return res.status(404).json({ error: "方案明细不存在" });
+
+  if (plan.status !== "draft") {
+    db.prepare("UPDATE plans SET status = 'draft' WHERE id = ?").run(plan.id);
+  }
+
   const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(req.params.id);
   enrichPlan(row);
   res.json(row);

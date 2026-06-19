@@ -4,6 +4,7 @@ const {
   calcMarkingArea,
   getMaterialsPricesAt,
   getMaterialPriceAt,
+  calcSegmentCostEstimate,
 } = require("../db");
 
 const router = Router();
@@ -100,7 +101,6 @@ router.get("/:id/cost-estimates", (req, res) => {
     .get(req.params.id);
   if (!seg) return res.status(404).json({ error: "道路段不存在" });
 
-  const area = calcMarkingArea(seg);
   const { price_date } = req.query;
 
   let materials;
@@ -110,18 +110,16 @@ router.get("/:id/cost-estimates", (req, res) => {
     materials = db.prepare("SELECT * FROM materials ORDER BY id").all();
   }
 
-  const estimates = materials.map((mat) => ({
-    material_id: mat.id,
-    material_name: mat.name,
-    marking_area: area,
-    unit_price: mat.unit_price,
-    estimated_cost: Math.round(area * mat.unit_price * 100) / 100,
-    estimated_lifespan: mat.lifespan,
-    anti_slip: mat.anti_slip,
-    reflectivity: mat.reflectivity,
-    price_date: price_date || null,
-  }));
+  const estimates = materials.map((mat) => {
+    const estimate = calcSegmentCostEstimate(seg, mat, price_date);
+    return {
+      material_id: mat.id,
+      material_name: mat.name,
+      ...estimate,
+    };
+  });
 
+  const area = calcMarkingArea(seg);
   res.json({
     segment: {
       id: seg.id,

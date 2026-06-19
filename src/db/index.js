@@ -103,6 +103,79 @@ function calcMarkingArea(seg) {
   return Math.round((laneLineArea + edgeLineArea + zebraTotalArea) * 100) / 100;
 }
 
+function calcUnitPrice(material, priceDate) {
+  if (priceDate) {
+    const historicalPrice = getMaterialPriceAt(material.id, priceDate);
+    if (historicalPrice !== null) {
+      return historicalPrice;
+    }
+  }
+  return material.unit_price;
+}
+
+function calcSegmentCostEstimate(segment, material, priceDate) {
+  const area = calcMarkingArea(segment);
+  const unitPrice = calcUnitPrice(material, priceDate);
+  const estimatedCost = Math.round(area * unitPrice * 100) / 100;
+  return {
+    marking_area: area,
+    unit_price: unitPrice,
+    estimated_cost: estimatedCost,
+    estimated_lifespan: material.lifespan,
+    anti_slip: material.anti_slip,
+    reflectivity: material.reflectivity,
+    price_date: priceDate || null,
+  };
+}
+
+function calcPlanCostEstimate(planId, priceDate) {
+  const db = getDb();
+  const items = db
+    .prepare(
+      `
+    SELECT pi.*, rs.name AS segment_name, rs.length, rs.lane_count,
+           rs.zebra_crossing_count, rs.road_grade,
+           m.name AS material_name, m.unit_price AS current_unit_price,
+           m.anti_slip, m.reflectivity, m.lifespan
+    FROM plan_items pi
+    JOIN road_segments rs ON rs.id = pi.segment_id
+    JOIN materials m ON m.id = pi.material_id
+    WHERE pi.plan_id = ?
+    ORDER BY pi.id
+  `,
+    )
+    .all(planId);
+
+  let totalCost = 0;
+  let minLifespan = Infinity;
+
+  for (const item of items) {
+    const material = {
+      id: item.material_id,
+      unit_price: item.current_unit_price,
+      lifespan: item.lifespan,
+      anti_slip: item.anti_slip,
+      reflectivity: item.reflectivity,
+    };
+    const estimate = calcSegmentCostEstimate(item, material, priceDate);
+    item.marking_area = estimate.marking_area;
+    item.unit_price = estimate.unit_price;
+    item.estimated_cost = estimate.estimated_cost;
+    item.price_date = estimate.price_date;
+    totalCost += estimate.estimated_cost;
+    if (item.estimated_lifespan < minLifespan) {
+      minLifespan = item.estimated_lifespan;
+    }
+  }
+
+  return {
+    items,
+    total_cost: Math.round(totalCost * 100) / 100,
+    min_lifespan: minLifespan === Infinity ? 0 : minLifespan,
+    price_date: priceDate || null,
+  };
+}
+
 module.exports = {
   getDb,
   closeDb,
@@ -110,4 +183,7 @@ module.exports = {
   getMaterialPriceAt,
   getMaterialsPricesAt,
   calcMarkingArea,
+  calcUnitPrice,
+  calcSegmentCostEstimate,
+  calcPlanCostEstimate,
 };
