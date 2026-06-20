@@ -5,6 +5,8 @@ const {
   calcMarkingArea,
   calcSegmentCostEstimate,
   calcPlanCostEstimate,
+  calcPlanMaterialSummary,
+  calcMultiPlanMaterialSummary,
 } = require("../db");
 
 const router = Router();
@@ -445,6 +447,50 @@ router.get("/:id/budget-check", (req, res) => {
     status_label: plan.status_label,
     price_date: plan.price_date,
   });
+});
+
+router.get("/:id/material-summary", (req, res) => {
+  const db = getDb();
+  const plan = db
+    .prepare("SELECT * FROM plans WHERE id = ?")
+    .get(req.params.id);
+  if (!plan) return res.status(404).json({ error: "方案不存在" });
+
+  const { price_date } = req.query;
+  const summary = calcPlanMaterialSummary(req.params.id, price_date);
+
+  res.json(summary);
+});
+
+router.post("/material-summary", (req, res) => {
+  const { plan_ids, price_date, all_approved } = req.body;
+  const db = getDb();
+
+  let planIdsToUse = [];
+
+  if (all_approved) {
+    const approvedPlans = db
+      .prepare("SELECT id FROM plans WHERE status = 'approved' ORDER BY id")
+      .all();
+    planIdsToUse = approvedPlans.map((p) => p.id);
+  } else if (plan_ids && Array.isArray(plan_ids) && plan_ids.length > 0) {
+    planIdsToUse = plan_ids;
+  } else {
+    return res.status(400).json({
+      error:
+        "请传入 plan_ids 数组（指定方案），或将 all_approved 设为 true（汇总所有已批复方案）",
+    });
+  }
+
+  const summary = calcMultiPlanMaterialSummary(planIdsToUse, price_date);
+
+  if (summary.plans.length === 0) {
+    return res
+      .status(404)
+      .json({ error: "未找到有效的已批复方案", found_plan_count: 0 });
+  }
+
+  res.json(summary);
 });
 
 module.exports = router;

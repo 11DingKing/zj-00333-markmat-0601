@@ -74,7 +74,14 @@ router.get("/:id/price-at-date", (req, res) => {
 });
 
 router.post("/", (req, res) => {
-  const { name, unit_price, lifespan, anti_slip, reflectivity } = req.body;
+  const {
+    name,
+    unit_price,
+    lifespan,
+    anti_slip,
+    reflectivity,
+    stock_quantity,
+  } = req.body;
   if (!name || unit_price == null || lifespan == null) {
     return res
       .status(400)
@@ -89,11 +96,18 @@ router.post("/", (req, res) => {
     const r = db
       .prepare(
         `
-      INSERT INTO materials (name, unit_price, lifespan, anti_slip, reflectivity)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO materials (name, unit_price, lifespan, anti_slip, reflectivity, stock_quantity)
+      VALUES (?, ?, ?, ?, ?, ?)
     `,
       )
-      .run(name, unit_price, lifespan, anti_slip || 0, reflectivity || 0);
+      .run(
+        name,
+        unit_price,
+        lifespan,
+        anti_slip || 0,
+        reflectivity || 0,
+        stock_quantity || 0,
+      );
     const today = new Date().toISOString().split("T")[0];
     insertPriceHistory.run(r.lastInsertRowid, unit_price, today);
     res.status(201).json({ id: r.lastInsertRowid });
@@ -105,7 +119,15 @@ router.post("/", (req, res) => {
 });
 
 router.put("/:id", (req, res) => {
-  const { name, unit_price, lifespan, anti_slip, reflectivity, reason } = req.body;
+  const {
+    name,
+    unit_price,
+    lifespan,
+    anti_slip,
+    reflectivity,
+    stock_quantity,
+    reason,
+  } = req.body;
   const db = getDb();
   try {
     const current = db
@@ -113,25 +135,36 @@ router.put("/:id", (req, res) => {
       .get(req.params.id);
     if (!current) return res.status(404).json({ error: "材料不存在" });
 
-    const priceChanged = unit_price != null && unit_price !== current.unit_price;
+    const priceChanged =
+      unit_price != null && unit_price !== current.unit_price;
 
     const r = db
       .prepare(
         `
       UPDATE materials SET name=COALESCE(?,name), unit_price=COALESCE(?,unit_price),
         lifespan=COALESCE(?,lifespan), anti_slip=COALESCE(?,anti_slip),
-        reflectivity=COALESCE(?,reflectivity)
+        reflectivity=COALESCE(?,reflectivity), stock_quantity=COALESCE(?,stock_quantity)
       WHERE id=?
     `,
       )
-      .run(name, unit_price, lifespan, anti_slip, reflectivity, req.params.id);
+      .run(
+        name,
+        unit_price,
+        lifespan,
+        anti_slip,
+        reflectivity,
+        stock_quantity,
+        req.params.id,
+      );
 
     if (priceChanged) {
       const today = new Date().toISOString().split("T")[0];
-      db.prepare(`
+      db.prepare(
+        `
         INSERT INTO material_price_history (material_id, old_price, new_price, change_date, reason)
         VALUES (?, ?, ?, ?, ?)
-      `).run(
+      `,
+      ).run(
         current.id,
         current.unit_price,
         unit_price,

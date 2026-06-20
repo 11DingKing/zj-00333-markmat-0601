@@ -34,6 +34,16 @@ function ensureSchema(db) {
     );
   `);
 
+  const cols = db
+    .prepare("PRAGMA table_info(materials)")
+    .all()
+    .map((c) => c.name);
+  if (!cols.includes("stock_quantity")) {
+    db.exec(
+      "ALTER TABLE materials ADD COLUMN stock_quantity REAL NOT NULL DEFAULT 0",
+    );
+  }
+
   const count = db
     .prepare("SELECT COUNT(*) as cnt FROM material_price_history")
     .get().cnt;
@@ -176,6 +186,211 @@ function calcPlanCostEstimate(planId, priceDate) {
   };
 }
 
+function calcPlanMaterialSummary(planId, priceDate) {
+  const db = getDb();
+  const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(planId);
+  if (!plan) return null;
+
+  const estimate = calcPlanCostEstimate(planId, priceDate);
+  const materialMap = new Map();
+
+  const allMaterials = db.prepare("SELECT * FROM materials ORDER BY id").all();
+  const stockMap = new Map();
+  for (const m of allMaterials) {
+    stockMap.set(m.id, m.stock_quantity || 0);
+  }
+
+  for (const item of estimate.items) {
+    const matId = item.material_id;
+    if (!materialMap.has(matId)) {
+      materialMap.set(matId, {
+        material_id: matId,
+        material_name: item.material_name,
+        unit_price: item.unit_price,
+        total_marking_area: 0,
+        plan_count: 0,
+        plans: [],
+      });
+    }
+    const matSummary = materialMap.get(matId);
+    matSummary.total_marking_area += item.marking_area;
+    matSummary.plan_count = 1;
+    matSummary.plans.push({
+      plan_id: planId,
+      plan_name: plan.name,
+      segment_id: item.segment_id,
+      segment_name: item.segment_name,
+      marking_area: item.marking_area,
+      estimated_cost: item.estimated_cost,
+    });
+  }
+
+  const materials = [];
+  let totalCost = 0;
+  let totalArea = 0;
+
+  for (const matSummary of materialMap.values()) {
+    matSummary.total_marking_area =
+      Math.round(matSummary.total_marking_area * 100) / 100;
+    matSummary.purchase_quantity = matSummary.total_marking_area;
+    matSummary.estimated_cost =
+      Math.round(matSummary.purchase_quantity * matSummary.unit_price * 100) /
+      100;
+
+    const stock = stockMap.get(matSummary.material_id) || 0;
+    matSummary.stock_quantity = stock;
+    matSummary.stock_shortage = Math.max(
+      0,
+      matSummary.purchase_quantity - stock,
+    );
+    matSummary.stock_sufficient = stock >= matSummary.purchase_quantity;
+
+    totalCost += matSummary.estimated_cost;
+    totalArea += matSummary.total_marking_area;
+    materials.push(matSummary);
+  }
+
+  materials.sort((a, b) => {
+    if (a.stock_sufficient && !b.stock_sufficient) return 1;
+    if (!a.stock_sufficient && b.stock_sufficient) return -1;
+    return a.material_id - b.material_id;
+  });
+
+  const shortageMaterials = materials.filter((m) => !m.stock_sufficient);
+  const shortageAmount = shortageMaterials.reduce(
+    (sum, m) => sum + m.stock_shortage * m.unit_price,
+    0,
+  );
+
+  return {
+    plan_id: planId,
+    plan_name: plan.name,
+    plan_status: plan.status,
+    price_date: priceDate || null,
+    materials,
+    total_materials: materials.length,
+    total_marking_area: Math.round(totalArea * 100) / 100,
+    total_estimated_cost: Math.round(totalCost * 100) / 100,
+    shortage_materials_count: shortageMaterials.length,
+    shortage_estimated_cost: Math.round(shortageAmount * 100) / 100,
+  };
+}
+
+function calcMultiPlanMaterialSummary(planIds, priceDate) {
+  const db = getDb();
+  const materialMap = new Map();
+  const planInfoList = [];
+
+  for (const planId of planIds) {
+    const plan = db.prepare("SELECT * FROM plans WHERE id = ?").get(planId);
+    if (!plan) continue;
+    if (plan.status !== "approved") continue;
+
+    planInfoList.push({
+      id: plan.id,
+      name: plan.name,
+      status: plan.status,
+    });
+
+    const estimate = calcPlanCostEstimate(planId, priceDate);
+
+    for (const item of estimate.items) {
+      const matId = item.material_id;
+      if (!materialMap.has(matId)) {
+        materialMap.set(matId, {
+          material_id: matId,
+          material_name: item.material_name,
+          unit_price: item.unit_price,
+          total_marking_area: 0,
+          plan_count: 0,
+          plans: {},
+        });
+      }
+      const matSummary = materialMap.get(matId);
+      matSummary.total_marking_area += item.marking_area;
+
+      if (!matSummary.plans[planId]) {
+        matSummary.plans[planId] = {
+          plan_id: planId,
+          plan_name: plan.name,
+          marking_area: 0,
+          segments: [],
+        };
+        matSummary.plan_count++;
+      }
+      matSummary.plans[planId].marking_area += item.marking_area;
+      matSummary.plans[planId].segments.push({
+        segment_id: item.segment_id,
+        segment_name: item.segment_name,
+        marking_area: item.marking_area,
+        estimated_cost: item.estimated_cost,
+      });
+    }
+  }
+
+  const materials = [];
+  let totalCost = 0;
+  let totalArea = 0;
+
+  const allMaterials = db.prepare("SELECT * FROM materials ORDER BY id").all();
+  const stockMap = new Map();
+  for (const m of allMaterials) {
+    stockMap.set(m.id, m.stock_quantity || 0);
+  }
+
+  for (const matSummary of materialMap.values()) {
+    matSummary.total_marking_area =
+      Math.round(matSummary.total_marking_area * 100) / 100;
+    matSummary.purchase_quantity = matSummary.total_marking_area;
+    matSummary.estimated_cost =
+      Math.round(matSummary.purchase_quantity * matSummary.unit_price * 100) /
+      100;
+
+    const stock = stockMap.get(matSummary.material_id) || 0;
+    matSummary.stock_quantity = stock;
+    matSummary.stock_shortage = Math.max(
+      0,
+      matSummary.purchase_quantity - stock,
+    );
+    matSummary.stock_sufficient = stock >= matSummary.purchase_quantity;
+
+    for (const planId of Object.keys(matSummary.plans)) {
+      matSummary.plans[planId].marking_area =
+        Math.round(matSummary.plans[planId].marking_area * 100) / 100;
+    }
+
+    matSummary.plans = Object.values(matSummary.plans);
+
+    totalCost += matSummary.estimated_cost;
+    totalArea += matSummary.total_marking_area;
+    materials.push(matSummary);
+  }
+
+  materials.sort((a, b) => {
+    if (a.stock_sufficient && !b.stock_sufficient) return 1;
+    if (!a.stock_sufficient && b.stock_sufficient) return -1;
+    return a.material_id - b.material_id;
+  });
+
+  const shortageMaterials = materials.filter((m) => !m.stock_sufficient);
+  const shortageAmount = shortageMaterials.reduce(
+    (sum, m) => sum + m.stock_shortage * m.unit_price,
+    0,
+  );
+
+  return {
+    plan_ids: planInfoList.map((p) => p.id),
+    plans: planInfoList,
+    price_date: priceDate || null,
+    materials,
+    total_materials: materials.length,
+    total_marking_area: Math.round(totalArea * 100) / 100,
+    total_estimated_cost: Math.round(totalCost * 100) / 100,
+    shortage_materials_count: shortageMaterials.length,
+    shortage_estimated_cost: Math.round(shortageAmount * 100) / 100,
+  };
+}
+
 module.exports = {
   getDb,
   closeDb,
@@ -186,4 +401,6 @@ module.exports = {
   calcUnitPrice,
   calcSegmentCostEstimate,
   calcPlanCostEstimate,
+  calcPlanMaterialSummary,
+  calcMultiPlanMaterialSummary,
 };

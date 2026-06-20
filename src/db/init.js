@@ -14,12 +14,13 @@ db.pragma("foreign_keys = ON");
 
 db.exec(`
   CREATE TABLE materials (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT    NOT NULL UNIQUE,
-    unit_price    REAL    NOT NULL,
-    lifespan      REAL    NOT NULL,
-    anti_slip     INTEGER NOT NULL DEFAULT 0,
-    reflectivity  INTEGER NOT NULL DEFAULT 0
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT    NOT NULL UNIQUE,
+    unit_price      REAL    NOT NULL,
+    lifespan        REAL    NOT NULL,
+    anti_slip       INTEGER NOT NULL DEFAULT 0,
+    reflectivity    INTEGER NOT NULL DEFAULT 0,
+    stock_quantity  REAL    NOT NULL DEFAULT 0
   );
 
   CREATE TABLE road_segments (
@@ -58,8 +59,8 @@ db.exec(`
 `);
 
 const insertMaterial = db.prepare(`
-  INSERT INTO materials (name, unit_price, lifespan, anti_slip, reflectivity)
-  VALUES (@name, @unit_price, @lifespan, @anti_slip, @reflectivity)
+  INSERT INTO materials (name, unit_price, lifespan, anti_slip, reflectivity, stock_quantity)
+  VALUES (@name, @unit_price, @lifespan, @anti_slip, @reflectivity, @stock_quantity)
 `);
 
 const insertSegment = db.prepare(`
@@ -84,6 +85,7 @@ const materials = [
     lifespan: 1.5,
     anti_slip: 3,
     reflectivity: 2,
+    stock_quantity: 500,
   },
   {
     name: "热熔标线漆",
@@ -91,6 +93,7 @@ const materials = [
     lifespan: 3,
     anti_slip: 5,
     reflectivity: 6,
+    stock_quantity: 200,
   },
   {
     name: "双组份防滑材料",
@@ -98,6 +101,7 @@ const materials = [
     lifespan: 5,
     anti_slip: 9,
     reflectivity: 8,
+    stock_quantity: 50,
   },
 ];
 
