@@ -2,7 +2,8 @@ const Database = require("better-sqlite3");
 const path = require("path");
 const fs = require("fs");
 
-const DB_PATH = path.join(__dirname, "..", "..", "markmat.db");
+const DB_PATH =
+  process.env.MARKMAT_DB_PATH || path.join(__dirname, "..", "..", "markmat.db");
 
 if (fs.existsSync(DB_PATH)) {
   fs.unlinkSync(DB_PATH);
